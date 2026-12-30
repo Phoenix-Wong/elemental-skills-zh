@@ -1,0 +1,150 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - master
+      - main
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  PYTHONUTF8: "1"
+
+jobs:
+  test:
+    name: ${{ matrix.os }} / Python ${{ matrix.python-version }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            python-version: "3.10"
+          - os: ubuntu-latest
+            python-version: "3.11"
+          - os: ubuntu-latest
+            python-version: "3.12"
+          - os: ubuntu-latest
+            python-version: "3.13"
+          - os: macos-latest
+            python-version: "3.12"
+          - os: windows-latest
+            python-version: "3.12"
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Syntax check Python scripts
+        run: python -m py_compile scripts/elemental_check.py scripts/test_elemental_check.py scripts/build_offline_bundle.py
+
+      - name: Run unit tests
+        run: python -m unittest discover -s scripts -p "test_*.py" -v
+
+      - name: Build and verify offline bundles
+        shell: python
+        run: |
+          import hashlib
+          import os
+          import subprocess
+          import sys
+          import tarfile
+          import tempfile
+          import zipfile
+          from pathlib import Path
+
+          def sha256_file(path: Path) -> str:
+              return hashlib.sha256(path.read_bytes()).hexdigest()
+
+          subprocess.run(
+              [sys.executable, "scripts/build_offline_bundle.py", "--version", "ci-test"],
+              check=True,
+          )
+
+          dist = Path("dist")
+          bundle = "elemental-skills-zh-offline-ci-test"
+          for ext in (".tar.gz", ".zip"):
+              archive = dist / f"{bundle}{ext}"
+              checksum_file = dist / f"{bundle}{ext}.sha256"
+              assert archive.is_file(), f"Missing {archive}"
+              assert checksum_file.is_file(), f"Missing {checksum_file}"
+              expected_hash, expected_name = checksum_file.read_text(encoding="utf-8").strip().split()
+              assert expected_name == archive.name
+              assert sha256_file(archive) == expected_hash
+
+          with tempfile.TemporaryDirectory() as tmp:
+              tmp_path = Path(tmp)
+              tgz_dir = tmp_path / "tgz"
+              zip_dir = tmp_path / "zip"
+              with tarfile.open(dist / f"{bundle}.tar.gz", "r:gz") as tf:
+                  tf.extractall(tgz_dir)
+              with zipfile.ZipFile(dist / f"{bundle}.zip", "r") as zf:
+                  zf.extractall(zip_dir)
+
+              for root in (tgz_dir / bundle, zip_dir / bundle):
+                  manifest = root / "MANIFEST.sha256"
+                  assert manifest.is_file(), f"Missing {manifest}"
+                  lines = [ln for ln in manifest.read_text(encoding="utf-8").splitlines() if ln.strip()]
+                  assert len(lines) > 0
+                  for line in lines:
+                      digest, rel = line.split("  ", 1)
+                      target = root / rel
+                      assert target.is_file(), f"Missing manifest file: {rel}"
+                      assert sha256_file(target) == digest, f"Checksum mismatch for {rel}"
+
+          print("Offline bundle build and MANIFEST.sha256 verification passed.")
+
+      - name: Smoke test install.sh (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash -n install.sh
+          proj="${RUNNER_TEMP}/smoke-unix-proj"
+          bundled="${RUNNER_TEMP}/smoke-unix-bundled"
+          rm -rf "$proj" "$bundled"
+          bash install.sh dsh --project "$proj" --with-checker
+          for skill in design-principles project-goals empirical-research; do
+            test -f "${proj}/.dsh/skills/${skill}/SKILL.md"
+          done
+          python "${proj}/scripts/test_elemental_check.py" -v
+          bash install.sh --bundled-dir "$bundled"
+          for skill in design-principles project-goals empirical-research; do
+            test -f "${bundled}/${skill}/SKILL.md"
+          done
+
+      - name: Smoke test install.ps1 (Windows)
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          $proj = Join-Path $env:RUNNER_TEMP "smoke-win-proj"
+          $bundled = Join-Path $env:RUNNER_TEMP "smoke-win-bundled"
+          if (Test-Path $proj) { Remove-Item -Recurse -Force $proj }
+          if (Test-Path $bundled) { Remove-Item -Recurse -Force $bundled }
+          powershell -ExecutionPolicy Bypass -File .\install.ps1 -Target dsh -ProjectDir $proj -WithChecker
+          foreach ($skill in @("design-principles", "project-goals", "empirical-research")) {
+              if (-not (Test-Path (Join-Path $proj ".dsh\skills\$skill\SKILL.md"))) {
+                  throw "Missing installed skill: $skill"
+              }
+          }
+          python (Join-Path $proj "scripts\test_elemental_check.py") -v
+          powershell -ExecutionPolicy Bypass -File .\install.ps1 -BundledDir $bundled
+          foreach ($skill in @("design-principles", "project-goals", "empirical-research")) {
+              if (-not (Test-Path (Join-Path $bundled "$skill\SKILL.md"))) {
+                  throw "Missing bundled skill: $skill"
+              }
+          }
