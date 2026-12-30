@@ -82,8 +82,11 @@ function Resolve-ReparseTarget {
     if ([System.IO.Path]::IsPathRooted($raw)) {
         return (Get-FullNormalizedPath $raw)
     }
-    $parent = Split-Path -Parent $Item.FullName
-    return (Get-FullNormalizedPath (Join-Path $parent $raw))
+    $parent = [System.IO.Path]::GetDirectoryName($Item.FullName)
+    if ([string]::IsNullOrEmpty($parent)) {
+        $parent = [System.IO.Path]::GetPathRoot($Item.FullName)
+    }
+    return (Get-FullNormalizedPath ([System.IO.Path]::Combine($parent, $raw)))
 }
 
 function Test-IsRedirectReparsePoint {
@@ -116,11 +119,11 @@ function Resolve-CanonicalPath {
     $root = [System.IO.Path]::GetPathRoot($full)
 
     while (-not (Test-Path -LiteralPath $cur) -and -not $cur.Equals($root, $PathCmp)) {
-        $leaf = Split-Path -Leaf $cur
+        $leaf = [System.IO.Path]::GetFileName($cur)
         if (-not [string]::IsNullOrEmpty($leaf)) {
             $suffix.Insert(0, $leaf)
         }
-        $next = Split-Path -Parent $cur
+        $next = [System.IO.Path]::GetDirectoryName($cur)
         if ([string]::IsNullOrEmpty($next) -or $next.Equals($cur, $PathCmp)) {
             break
         }
