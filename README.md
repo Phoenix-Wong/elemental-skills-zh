@@ -11,6 +11,7 @@
 - `scripts/test_elemental_check.py`：19 组标准库单元测试
 - `install.sh`：Linux / macOS / Git Bash 离线安装脚本（默认目标 `dsh`，支持 `$DSH_HOME`、`--bundled-dir`）
 - `install.ps1`：Windows PowerShell 离线安装脚本（默认目标 `dsh`，支持 `$env:DSH_HOME`、`-BundledDir`）
+- `LICENSE`：MIT 开源许可声明
 - `MANIFEST.sha256`：离线包内文件 SHA-256 校验清单（仅在打包产物内）
 
 ## 二、内网完整性校验
@@ -37,6 +38,7 @@ bash install.sh dsh
 bash install.sh all
 
 # 3. 安装到指定项目的 DSH 最高优先级目录（<项目>/.dsh/skills）并附带校验脚本
+#    注：仅传 --project 未指定目标时默认 dsh（.dsh/skills）；project/agents/codex/gemini 统一装到 .agents/skills
 bash install.sh dsh --project /path/to/your-repo --with-checker
 
 # 4. 镜像或容器统一分发（对应 DSH Config.bundledSkillDir / customSkillDirs）
@@ -53,6 +55,7 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1 -Target dsh
 powershell -ExecutionPolicy Bypass -File .\install.ps1 -Target all
 
 # 3. 安装到指定项目（.dsh\skills）并附带校验脚本
+#    注：仅传 -ProjectDir 未指定 -Target 时默认 dsh（.dsh\skills）；project/agents/codex/gemini 统一装到 .agents\skills
 powershell -ExecutionPolicy Bypass -File .\install.ps1 -Target dsh -ProjectDir C:\work\your-repo -WithChecker
 
 # 4. 镜像或共享目录统一分发

@@ -29,7 +29,55 @@ def write_text_lf(path: Path, text: str) -> None:
     path.write_bytes(text.replace("\r\n", "\n").encode("utf-8"))
 
 
+def assert_safe_repo_file(path: Path) -> Path:
+    root_resolved = ROOT.resolve()
+    try:
+        rel = path.relative_to(ROOT)
+    except ValueError as exc:
+        raise ValueError(f"Source path outside repository root: {path}") from exc
+    cur = ROOT
+    for part in rel.parts:
+        cur = cur / part
+        if cur.is_symlink():
+            raise ValueError(f"Refusing symlink in source tree: {cur}")
+    if not path.is_file():
+        raise FileNotFoundError(f"Missing required source file: {path}")
+    try:
+        path.resolve().relative_to(root_resolved)
+    except ValueError as exc:
+        raise ValueError(f"Resolved source path escapes repository root: {path}") from exc
+    return path
+
+
+def assert_safe_repo_dir(path: Path) -> Path:
+    root_resolved = ROOT.resolve()
+    try:
+        rel = path.relative_to(ROOT)
+    except ValueError as exc:
+        raise ValueError(f"Source directory outside repository root: {path}") from exc
+    cur = ROOT
+    for part in rel.parts:
+        cur = cur / part
+        if cur.is_symlink():
+            raise ValueError(f"Refusing symlink in source tree: {cur}")
+    if not path.is_dir():
+        raise FileNotFoundError(f"Missing required source directory: {path}")
+    try:
+        path.resolve().relative_to(root_resolved)
+    except ValueError as exc:
+        raise ValueError(f"Resolved source directory escapes repository root: {path}") from exc
+    for child in sorted(path.rglob("*")):
+        if child.is_symlink():
+            raise ValueError(f"Refusing symlink inside source directory: {child}")
+        try:
+            child.resolve().relative_to(root_resolved)
+        except ValueError as exc:
+            raise ValueError(f"Resolved source entry escapes repository root: {child}") from exc
+    return path
+
+
 def copy_lf(src: Path, dst: Path, mode: int) -> None:
+    assert_safe_repo_file(src)
     dst.parent.mkdir(parents=True, exist_ok=True)
     raw = src.read_bytes().replace(b"\r\n", b"\n")
     dst.write_bytes(raw)
@@ -49,11 +97,10 @@ def main() -> int:
         stage = Path(tmp) / bundle_name
         stage.mkdir(parents=True)
 
-        # 1. Copy 3 skills
+        # 1. Copy 3 skills (refusing symlinks and paths outside ROOT)
         for skill in SKILL_NAMES:
-            src_dir = (ROOT / "skills" / skill).resolve()
-            if not (src_dir / "SKILL.md").is_file():
-                raise FileNotFoundError(f"Missing skill: {src_dir}")
+            src_dir = assert_safe_repo_dir(ROOT / "skills" / skill)
+            assert_safe_repo_file(src_dir / "SKILL.md")
             dst_dir = stage / "skills" / skill
             shutil.copytree(
                 src_dir,
@@ -66,10 +113,11 @@ def main() -> int:
         copy_lf(ROOT / "scripts" / "elemental_check.py", stage / "scripts" / "elemental_check.py", 0o755)
         copy_lf(ROOT / "scripts" / "test_elemental_check.py", stage / "scripts" / "test_elemental_check.py", 0o644)
 
-        # 3. Copy installers & README
+        # 3. Copy installers, README & LICENSE
         copy_lf(ROOT / "install.sh", stage / "install.sh", 0o755)
         copy_lf(ROOT / "install.ps1", stage / "install.ps1", 0o644)
         copy_lf(ROOT / "README.md", stage / "README.md", 0o644)
+        copy_lf(ROOT / "LICENSE", stage / "LICENSE", 0o644)
 
         # 4. Generate MANIFEST.sha256
         rel_files = sorted(

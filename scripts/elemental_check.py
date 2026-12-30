@@ -108,23 +108,89 @@ TEMPLATE = re.compile(r"<[a-zA-Z\u3400-\u9fff][a-zA-Z\u3400-\u9fff_ /、-]*>|"
 INLINE = re.compile(r"(`+)(.+?)\1")
 PRIVATE = re.compile(r"(?<![\d.])(?:10\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])|192\.168)"
                      r"\.\d{1,3}\.\d{1,3}(?!\d)")
-MASK = re.compile(r"<[^>]+>|\$\{[^}]+\}|\*+")
-CREDENTIALS = {
-    "Bearer": re.compile(r"\bBearer\s+[A-Za-z0-9._~+/=-]{16,}", re.I),
-    "sk 密钥": re.compile(r"sk-[\w-]{16,}"),
-    "GitHub 凭据": re.compile(r"ghp_\w{20,}"),
-    "凭据赋值": re.compile(
-        r"""(?<![a-z])(?:password|secret|token|api_?key|cookie|authorization|access_key|private_key|"""
-        r"""密码|密钥|令牌|凭证)["'`*]*\s*[:=：]\s*["'`*]*([^\s"'`,;，；]{4,})""", re.I),
-}
+MASK = re.compile(
+    r"<[^>]+>|\$\{[A-Za-z_][A-Za-z0-9_:-]*\}|\$(?:env:)?[A-Za-z_][A-Za-z0-9_]*|"
+    r"%[A-Za-z_][A-Za-z0-9_]*%|\*+"
+)
+BEARER_RE = re.compile(r"(?<![A-Za-z])Bearer\s+([^\s\"'`,;，；]+)", re.I)
+SK_RE = re.compile(r"sk-[\w-]{16,}")
+GHP_RE = re.compile(r"ghp_\w{20,}")
+CRED_ASSIGN = re.compile(
+    r"""(?<![A-Za-z])(?P<key>password|secret|token|api_?key|cookie|authorization|access_key|private_key|"""
+    r"""密码|密钥|令牌|凭证)["'`*]*\s*[:=：](?:\*\*(?=\s))?\s*(?:"""
+    r"""(?:Bearer|Basic|Token)\s+(?:"""
+    r""""(?P<adq>[^"\r\n]+?)"|'(?P<asq>[^'\r\n]+?)'|`(?P<abt>[^`\r\n]+?)`|(?P<aval>[^\s"'`,;，；]+))|"""
+    r""""(?P<dq>[^"\r\n]+?)"|'(?P<sq>[^'\r\n]+?)'|`(?P<bt>[^`\r\n]+?)`|"""
+    r"""(?P<uval>[^\s"'`,;，；]+))""",
+    re.I,
+)
+UNMEASURED_BASELINE = re.compile(
+    r"估算|估计|预估|预期|预计|推测|猜测|假设|约为|^约\s*\d|"
+    r"待测|未测|待运行|未运行|尚未运行|未执行|尚未执行|"
+    r"测量失败|实测失败|采集失败|获取失败|"
+    r"未知(?=$|[\s，,；;（(）)。.])|"
+    r"(?<![a-z])(?:estimate[ds]?|expected|unknown|unmeasured|not\s+run|failed)(?![a-z])",
+    re.I,
+)
+PLAN_ONLY = re.compile(
+    r"计划|打算|拟(?:运行|执行|验证|测试|压测|跑)|将(?:运行|执行|验证|测试|压测|跑)|"
+    r"准备(?:运行|执行|验证|测试|压测|跑)|待(?:运行|执行|验证|测试|压测|跑)"
+)
+COMPLETED_EVIDENCE = re.compile(
+    r"已(?:实测|测量|观测|复测|验证|运行|执行|测试)|"
+    r"测得|观测到|"
+    r"(?:实测|复测|测量)(?:得到|结果)|"
+    r"(?:读数|结果)为|"
+    r"(?:实测|挑战|验证|测试|复测)(?:完成|完毕)|"
+    r"完成(?:实测|挑战|验证|测试|复测)|"
+    r"(?:执行|验证|测试|复测)完毕|"
+    r"(?<![a-z])(?:measured|observed|completed)(?![a-z])",
+    re.I,
+)
+UNMEASURED_EVIDENCE = re.compile(
+    r"目标|预期|预计|预测|预估|估算|估计|假设|"
+    r"(?<![a-z])(?:target|expected|estimated?|assumed?|planned)(?![a-z])",
+    re.I,
+)
+MEASURED_VALUE = re.compile(r"(?:实测|观测|复测|测得)[^。.\n]{0,16}\d")
+INCOMPLETE_CHALLENGE = re.compile(
+    r"未执行|尚未执行|未进行|尚未进行|未完成|尚未完成|待执行|无法执行|"
+    r"挑战受阻|反证受阻|跳过挑战|未开展|无法开展|"
+    r"未实测|尚未实测|没有执行|没执行|"
+    r"(?<![a-z])challenge\s+(?:not\s+(?:run|executed|completed)|skipped)(?![a-z])|"
+    r"(?:^|[\s，,；;：:（(])未知(?:$|[\s，,；;。.,）)])",
+    re.I,
+)
+STATUSES = ("支持", "违背", "未触及", "未知")
+STATUS_RE = re.compile(r"^(?:[（(][^）)\n]{1,30}[）)][\s:：—-]*)?(支持|违背|未触及|未知)")
+PERCENTILES = {"P50", "P75", "P90", "P95", "P99", "P999"}
+
+
+def is_masked_value(value):
+    cleaned = value.strip()
+    return not cleaned or bool(MASK.fullmatch(cleaned) or EMPTY.fullmatch(cleaned))
 
 
 def sensitive(text):
-    for name, pattern in CREDENTIALS.items():
-        for match in pattern.finditer(text):
-            if not match.groups() or not (MASK.fullmatch(match[1]) or EMPTY.fullmatch(match[1])):
-                yield name
-                break
+    for match in BEARER_RE.finditer(text):
+        val = match.group(1)
+        if not is_masked_value(val) and re.fullmatch(r"[A-Za-z0-9._~+/=-]{16,}", val):
+            yield "Bearer"
+            break
+    if SK_RE.search(text):
+        yield "sk 密钥"
+    if GHP_RE.search(text):
+        yield "GitHub 凭据"
+    for match in CRED_ASSIGN.finditer(text):
+        val = (match.group("adq") or match.group("asq") or match.group("abt")
+               or match.group("aval") or match.group("dq") or match.group("sq")
+               or match.group("bt") or match.group("uval") or "")
+        if (match.group("uval") and match.group("key").lower() == "authorization"
+                and val.lower() in ("bearer", "basic", "token")):
+            continue
+        if not is_masked_value(val):
+            yield "凭据赋值"
+            break
     if any(max(map(int, m[0].split("."))) <= 255 for m in PRIVATE.finditer(text)):
         yield "私有 IPv4"
 
@@ -246,37 +312,120 @@ def substantive(line):
     return bool(value and not placeholder(value) and value not in ("未执行", "未测试", "未验证"))
 
 
+def substantive_code(line):
+    stripped = line.strip()
+    if not stripped:
+        return False
+    cleaned = re.sub(r"^(?:#+|//|--|/\*|\*+/|\*+)\s*", "", stripped).strip()
+    return bool(cleaned and not placeholder(cleaned))
+
+
 def observation(line):
     if not substantive(line):
         return False
-    if re.search(r"\d.*(?:→|->|=>).*\d|"
-                 r"(?:实测|观测|样本|耗时|读数|结果|数据|[a-zA-Z]\w*\s*[:=]).*\d|"
-                 r"\d\s*(?:ms|秒|次|条|%|毫秒|个)", line):
+    prose_only = INLINE.sub(" ", line)
+    completed = bool(COMPLETED_EVIDENCE.search(prose_only))
+    if PLAN_ONLY.search(prose_only) and not completed:
+        return False
+    if (UNMEASURED_EVIDENCE.search(prose_only)
+            and not (completed or MEASURED_VALUE.search(prose_only))):
+        return False
+    if re.search(r"\d.*(?:→|->|=>).*\d", line):
         return True
-    return any(not re.fullmatch(IDENT, code) and re.search(r"[a-zA-Z]", code)
-               for _, code in INLINE.findall(line))
+    if re.search(r"(?:实测|观测|样本|耗时|读数|结果|数据|吞吐|延迟|错误率|失败率|通过率|内存|命中率|退出码|返回码)"
+                 r"[^。.\n]{0,12}(?:[:=：<>≤≥约]|\s)*\d", prose_only):
+        return True
+    if re.search(r"(?:\d+(?:\.\d+)?\s*(?:ms|s|MB|KB|GB|QPS|RPS)\b|"
+                 r"\d+(?:\.\d+)?\s*(?:毫秒|秒|分钟|次|条|%|个))", prose_only, re.I):
+        return True
+    return bool(re.search(r"(?<![A-Za-z0-9_-])[a-zA-Z]\w*\s*[:=]\s*-?\d", line))
+
+
+def code_observation(line):
+    if not substantive_code(line):
+        return False
+    return bool(re.search(
+        r"\d|(?<![a-z])(?:ok|pass(?:ed)?|fail(?:ed)?|error|exit|status|result)(?![a-z])|"
+        r"通过|失败|耗时|读数|实测", line, re.I))
+
+
+def is_percentile(ident, line, defined):
+    return (ident not in defined and ident in PERCENTILES
+            and bool(re.search(r"延迟|耗时|分位|百分位|latency", line, re.I)))
+
+
+def split_table_cells(line):
+    """按不在反引号内的竖线切分 Markdown 表格单元格。"""
+    cells, buf = [], []
+    i, n = 0, len(line)
+    while i < n:
+        if line[i] == "`":
+            j = i
+            while j < n and line[j] == "`":
+                j += 1
+            ticks = line[i:j]
+            end = line.find(ticks, j)
+            if end != -1:
+                buf.append(line[i:end + len(ticks)])
+                i = end + len(ticks)
+                continue
+        if line[i] == "|":
+            cells.append("".join(buf))
+            buf = []
+        else:
+            buf.append(line[i])
+        i += 1
+    cells.append("".join(buf))
+    if cells and not cells[0].strip():
+        cells = cells[1:]
+    if cells and not cells[-1].strip():
+        cells = cells[:-1]
+    return cells
+
+
+def is_table_row(line):
+    no_code = INLINE.sub("代码", line).strip()
+    if no_code.startswith("|"):
+        return True
+    if "|" not in no_code:
+        return False
+    first_cell = no_code.split("|", 1)[0].strip()
+    return bool(REF.search(first_cell) and not re.search(r"[:：]", first_cell))
 
 
 def evaluations(line, defined):
-    """状态只归给同一条目中的编号，防止相邻行或相邻条目借用状态。"""
-    line = unlist(line).replace("`", "").replace("*", "")
-    if line.startswith("#"):
+    """状态只归给同一条目中的编号，防止相邻行、相邻条目或普通文本借用状态。"""
+    raw = unlist(line)
+    if raw.startswith("#"):
         return
-    table = "|" in line
-    if table:
-        cells = line.strip("| ").split("|")
-        for ref in REF.findall(cells[0]):
-            yield ref, any(cell.strip() in ("支持", "违背", "未触及", "未知")
-                           for cell in cells[1:])
+    if is_table_row(raw):
+        cells = split_table_cells(raw)
+        if not cells:
+            return
+        first_cell = cells[0].replace("`", "").replace("*", "")
+        found_statuses = [
+            cell.replace("`", "").replace("*", "").strip()
+            for cell in cells[1:]
+            if cell.replace("`", "").replace("*", "").strip() in STATUSES
+        ]
+        for ref in REF.findall(first_cell):
+            if is_percentile(ref, raw, defined):
+                continue
+            if found_statuses:
+                for st in found_statuses:
+                    yield ref, st
+            else:
+                yield ref, None
         return
-    matches = list(REF.finditer(line))
+    clean = raw.replace("`", "").replace("*", "")
+    matches = list(REF.finditer(clean))
     for i, match in enumerate(matches):
-        end = matches[i + 1].start() if i + 1 < len(matches) else len(line)
-        detail = line[match.end():end].lstrip(" ）)]】:-：—，、")
-        if (match[0] not in defined and match[0] in ("P50", "P90", "P95", "P99", "P999")
-                and re.search(r"延迟|耗时|分位", line)):
+        if is_percentile(match[0], clean, defined):
             continue
-        yield match[0], bool(re.search(r"(?<!不)(?<!未)(?:支持|违背|未触及|未知)", detail))
+        end = matches[i + 1].start() if i + 1 < len(matches) else len(clean)
+        detail = clean[match.end():end].lstrip(" ）)]】:-：—，、")
+        st_match = STATUS_RE.match(detail)
+        yield match[0], st_match.group(1) if st_match else None
 
 
 class Report:
@@ -367,7 +516,7 @@ class Report:
             if sub:
                 self.parents.append(fields["关联项目目标"])
             line, value = fields["基线"]
-            if re.search(r"估算|估计|预估|待测|未测|推测|约为|^约\s*\d|estimate", value, re.I):
+            if UNMEASURED_BASELINE.search(value):
                 self.issue(line, "基线未经实测")
             line, value = fields["基线日期"]
             try:
@@ -418,31 +567,48 @@ class Report:
         n, value = meta["关联编号"]
         refs = {} if value == "无" else dict.fromkeys(split_ids(value), n)
         required = set(refs)
-        assessed = set()
+        assessed = {}
         seen = set()
         evidence = False
+        challenge_incomplete_line = None
         for number, title, body in blocks(lines, 2):
             section = title[3:] if title.startswith("## ") else ""
             seen.add(section)
             content = [(i, line) for j, (i, line) in enumerate(body)
                        if i in code or not table_header(body, j)]
-            if section in SECTIONS[1:] and not any(
-                    line.strip() if i in code else substantive(line) for i, line in content):
+            if section in SECTIONS and not any(
+                    substantive_code(line) if i in code else substantive(line)
+                    for i, line in content):
                 self.issue(number, section + "为空或占位")
             if section == SECTIONS[1]:
-                evidence |= any(bool(line.strip()) if i in code else observation(line)
+                evidence |= any(code_observation(line) if i in code else observation(line)
                                 for i, line in content)
+            if section == SECTIONS[2]:
+                for i, line in content:
+                    challenge_text = INLINE.sub(" ", line)
+                    planned_only = (
+                        PLAN_ONLY.search(challenge_text)
+                        and not COMPLETED_EVIDENCE.search(challenge_text)
+                    )
+                    if INCOMPLETE_CHALLENGE.search(challenge_text) or planned_only:
+                        challenge_incomplete_line = challenge_incomplete_line or i
             if section == SECTIONS[3]:
                 for i, line in body:
                     if i not in code:
-                        for ref, rated in evaluations(line, self.ids):
+                        for ref, status in evaluations(line, self.ids):
                             refs.setdefault(ref, i)
-                            if rated:
-                                assessed.add(ref)
+                            if status is not None:
+                                statuses = assessed.setdefault(ref, set())
+                                before = len(statuses)
+                                statuses.add(status)
+                                if len(statuses) > 1 and before == 1:
+                                    self.issue(i, "同一编号评估状态矛盾")
         for section in SECTIONS:
             if section not in seen:
                 self.issue(1, "缺少章节 " + section)
-        if required - assessed:
+        if challenge_incomplete_line and verdict == "采纳":
+            self.issue(challenge_incomplete_line, "反证挑战未完成，禁止直接采纳")
+        if required - set(assessed):
             self.issue(n, "关联编号缺少逐条评估状态")
         for number, line in prose:
             if number < first:
@@ -450,7 +616,7 @@ class Report:
             if prose_placeholder(line):
                 self.issue(number, "正文占位符")
             for _, item in INLINE.findall(line):
-                if re.fullmatch(IDENT, item):
+                if re.fullmatch(IDENT, item) and not is_percentile(item, line, self.ids):
                     refs.setdefault(item, number)
         for ref, line in refs.items():
             if ref not in self.ids:

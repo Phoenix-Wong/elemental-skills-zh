@@ -49,7 +49,7 @@ jobs:
           python-version: ${{ matrix.python-version }}
 
       - name: Syntax check Python scripts
-        run: python -m py_compile scripts/elemental_check.py scripts/test_elemental_check.py scripts/build_offline_bundle.py
+        run: python -m py_compile scripts/elemental_check.py scripts/test_elemental_check.py scripts/test_repo_packaging.py scripts/build_offline_bundle.py
 
       - name: Run unit tests
         run: python -m unittest discover -s scripts -p "test_*.py" -v
@@ -94,16 +94,35 @@ jobs:
               with zipfile.ZipFile(dist / f"{bundle}.zip", "r") as zf:
                   zf.extractall(zip_dir)
 
+              required_files = {
+                  "LICENSE",
+                  "README.md",
+                  "install.sh",
+                  "install.ps1",
+                  "scripts/elemental_check.py",
+                  "scripts/test_elemental_check.py",
+                  "skills/design-principles/SKILL.md",
+                  "skills/design-principles/templates/PRINCIPLES.md",
+                  "skills/project-goals/SKILL.md",
+                  "skills/project-goals/templates/GOALS.md",
+                  "skills/empirical-research/SKILL.md",
+                  "skills/empirical-research/templates/research-note.md",
+              }
+
               for root in (tgz_dir / bundle, zip_dir / bundle):
                   manifest = root / "MANIFEST.sha256"
                   assert manifest.is_file(), f"Missing {manifest}"
                   lines = [ln for ln in manifest.read_text(encoding="utf-8").splitlines() if ln.strip()]
                   assert len(lines) > 0
+                  listed = set()
                   for line in lines:
                       digest, rel = line.split("  ", 1)
+                      listed.add(rel)
                       target = root / rel
                       assert target.is_file(), f"Missing manifest file: {rel}"
                       assert sha256_file(target) == digest, f"Checksum mismatch for {rel}"
+                  missing = required_files - listed
+                  assert not missing, f"Missing required files in {root.name}: {sorted(missing)}"
 
           print("Offline bundle build and MANIFEST.sha256 verification passed.")
 
@@ -135,14 +154,17 @@ jobs:
           $bundled = Join-Path $env:RUNNER_TEMP "smoke-win-bundled"
           if (Test-Path $proj) { Remove-Item -Recurse -Force $proj }
           if (Test-Path $bundled) { Remove-Item -Recurse -Force $bundled }
-          powershell -ExecutionPolicy Bypass -File .\install.ps1 -Target dsh -ProjectDir $proj -WithChecker
+          & .\install.ps1 -Target dsh -ProjectDir $proj -WithChecker
+          if ($LASTEXITCODE -and $LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           foreach ($skill in @("design-principles", "project-goals", "empirical-research")) {
               if (-not (Test-Path (Join-Path $proj ".dsh\skills\$skill\SKILL.md"))) {
                   throw "Missing installed skill: $skill"
               }
           }
           python (Join-Path $proj "scripts\test_elemental_check.py") -v
-          powershell -ExecutionPolicy Bypass -File .\install.ps1 -BundledDir $bundled
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & .\install.ps1 -BundledDir $bundled
+          if ($LASTEXITCODE -and $LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           foreach ($skill in @("design-principles", "project-goals", "empirical-research")) {
               if (-not (Test-Path (Join-Path $bundled "$skill\SKILL.md"))) {
                   throw "Missing bundled skill: $skill"
